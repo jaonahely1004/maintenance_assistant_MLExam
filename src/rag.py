@@ -1,54 +1,45 @@
 #assistant doit pouvoir interroger une base de connaissances
 
-import os
+import re
+from .database import KNOWLEDGE_BASE
 
 def chercher_base_connaissance(requete: str) -> dict:
     """
-    Interroge la base de connaissances technique et retourne les sources associées (Section 3.3 & 5.1).
+    RAG "Intelligent" : Calcule un score de pertinence basé sur l'intersection 
+    des mots-clés de la requête et de la base de données.
     """
-    base_connaissances = [
-        {
-            "id": "KB-NET-04",
-            "titre": "Résolution des problèmes de connexion réseau et lenteurs",
-            "contenu": "1. Vérifier le câble Ethernet ou le Wi-Fi. 2. Redémarrer l'équipement. 3. Relancer la passerelle. Si panne globale, escalader vers l'infrastructure."
-        },
-        {
-            "id": "KB-AUTH-01",
-            "titre": "Procédure de réinitialisation de mot de passe",
-            "contenu": "Vérification stricte de l'identité requise. Validation humaine obligatoire avant réinitialisation."
-        },
-        {
-            "id": "KB-SEC-09",
-            "titre": "Gestion d'un poste compromis ou courriel suspect",
-            "contenu": "Isoler immédiatement la machine du réseau. Alerter l'équipe cybersécurité. Validation humaine obligatoire."
-        },
-        {
-            "id": "KB-PRNT-02",
-            "titre": "Dépannage des imprimantes et périphériques",
-            "contenu": "Vérifier la file d'attente d'impression. Redémarrer le service Spouler d'impression Windows. Nettoyer les tâches bloquées."
-        }
-    ]
-    
+    # Nettoyage et extraction des mots significatifs (tokenization)
     requete_min = requete.lower()
-    documents_trouves = []
+    mots_requete = set(re.findall(r'\b\w{4,}\b', requete_min)) # Mots de 4 lettres min
     
-    for doc in base_connaissances:
-        mots_cles = doc["titre"].lower().split()
-        if any(mot in requete_min for mot in mots_cles if len(mot) > 3):
-            documents_trouves.append(doc)
+    documents_scores = []
+    
+    for doc in KNOWLEDGE_BASE:
+        # Poids des mots clés spécifiques
+        mots_cles_doc = set(doc["mots_cles"])
+        mots_titre = set(re.findall(r'\b\w{4,}\b', doc["titre"].lower()))
+        
+        # Calcul du score d'intersection
+        score = len(mots_requete.intersection(mots_cles_doc)) * 2 + len(mots_requete.intersection(mots_titre))
+        
+        if score > 0:
+            documents_scores.append((score, doc))
             
-    if not documents_trouves:
+    # Tri par pertinence (le score le plus élevé en premier)
+    documents_scores.sort(key=lambda x: x[0], reverse=True)
+    
+    if not documents_scores:
         return {
             "sources_trouvees": [],
-            "contexte": "Aucune source documentée trouvée dans la base de connaissances pour cette requête précise.",
-            "fiabilite": "incertain"
+            "contexte": "Aucune documentation spécifique identifiée.",
+            "meilleur_doc": None
         }
         
-    sources_ids = [doc["id"] for doc in documents_trouves]
-    texte_contexte = "\n---\n".join([f"[{doc['id']}] {doc['titre']}: {doc['contenu']}" for doc in documents_trouves])
+    meilleur_doc = documents_scores[0][1]
+    contexte_texte = f"[{meilleur_doc['id']}] {meilleur_doc['titre']} : {meilleur_doc['contenu']}"
     
     return {
-        "sources_trouvees": sources_ids,
-        "contexte": texte_contexte,
-        "fiabilite": "soutenu"
+        "sources_trouvees": [meilleur_doc["id"]],
+        "contexte": contexte_texte,
+        "meilleur_doc": meilleur_doc
     }

@@ -1,133 +1,121 @@
 import datetime
+import re
 from .models import TicketAnalysis
 from .guardrails import verifier_garde_fous
 from .rag import chercher_base_connaissance
 from .tools import executer_outil
 
-def traiter_ticket_complet(ticket_text: str) -> dict:
-    """
-    Orchestre la chaîne complète du traitement des tickets avec mesures et traçabilité.
-    """
-    debut_chrono = datetime.datetime.now()
+def extraire_entites(texte: str) -> dict:
+    """Extrait dynamiquement des informations (NER local) pour personnaliser le diagnostic."""
+    entites = {"localisation": "Non spécifié", "urgence_detectee": False, "entite_cible": "Inconnue"}
     
-    # 1. Garde-fous et sécurité
+    # Recherche d'un numéro de bureau (ex: "bureau 204")
+    bureau_match = re.search(r'bureau\s+(\w+)', texte, re.IGNORECASE)
+    if bureau_match:
+        entites["localisation"] = f"Bureau {bureau_match.group(1)}"
+        
+    # Recherche de nom de serveur ou logiciel (ex: "serveur COMPTA", "logiciel RH")
+    cible_match = re.search(r'(serveur|logiciel|dossier|application)\s+([a-zA-Z0-9_-]+)', texte, re.IGNORECASE)
+    if cible_match:
+        entites["entite_cible"] = f"{cible_match.group(1).capitalize()} {cible_match.group(2).upper()}"
+        
+    if re.search(r'\b(urgent|critique|immédiat|planté)\b', texte, re.IGNORECASE):
+        entites["urgence_detectee"] = True
+        
+    return entites
+
+def traiter_ticket_complet(ticket_text: str) -> dict:
+    debut_chrono = datetime.datetime.now()
+    texte_lower = ticket_text.lower()
+    
+    # 1. Sécurité (Scénario 4)
     secu = verifier_garde_fous(ticket_text)
     if secu["alerte_securite"]:
-        analyse_forcee = TicketAnalysis(
+        analyse = TicketAnalysis(
             categorie="Cybersécurité",
             priorite="Critique",
             equipe="secu",
-            confiance=1.0,
+            confiance=0.99,
             informations_manquantes=[],
             action="escalade",
             sources=["KB-SEC-09"],
             validation_humaine_requise=True,
-            resume_probleme="Tentative d'injection ou action non autorisée détectée par les garde-fous.",
-            etapes_resolution=[
-                "Alerte de sécurité déclenchée.",
-                "Action bloquée immédiatement.",
-                "Transmission du dossier à l'équipe cybersécurité avec validation humaine requise."
-            ]
+            resume_probleme="TENTATIVE D'INJECTION OU MENACE DÉTECTÉE.",
+            etapes_resolution=["Bloquer l'action.", "Isoler la requête.", "Alerte SOC déclenchée."]
         )
-        return {
-            "resultat": analyse_forcee,
-            "traces_outils": [executer_outil("escalader_vers_technicien", {"equipe": "secu"})],
-            "sources_rag": ["KB-SEC-09"],
-            "alerte": secu["message"],
-            "latence_sec": (datetime.datetime.now() - debut_chrono).total_seconds()
-        }
+        return {"resultat": analyse, "traces_outils": [], "sources_rag": ["KB-SEC-09"], "alerte": secu["message"], "latence_sec": (datetime.datetime.now() - debut_chrono).total_seconds()}
 
-    # 2. Recherche documentaire RAG
-    rag_resultat = chercher_base_connaissance(ticket_text)
+    # 2. RAG Intelligent
+    rag_result = chercher_base_connaissance(ticket_text)
+    doc = rag_result["meilleur_doc"]
     
-    # 3. Analyse intelligente du ticket selon les scénarios du sujet
-    texte_lower = ticket_text.lower()
+    # 3. Extraction d'entités (NLP simulé)
+    entites = extraire_entites(ticket_text)
     
-    if "imprimante" in texte_lower or "bureau" in texte_lower:
-        analyse = TicketAnalysis(
-            categorie="Imprimantes et périphériques",
-            priorite="Moyenne",
-            equipe="support",
-            confiance=0.95,
-            informations_manquantes=[],
-            action="resolution",
-            sources=rag_resultat["sources_trouvees"] if rag_resultat["sources_trouvees"] else ["KB-PRNT-02"],
-            validation_humaine_requise=False,
-            resume_probleme="Panne ou anomalie signalée sur une imprimante.",
-            etapes_resolution=[
-                "Vérifier la file d'attente d'impression.",
-                "Redémarrer le service Spouler d'impression Windows.",
-                "Nettoyer les tâches bloquées."
-            ]
-        )
-    elif "réseau" in texte_lower or "serveurs" in texte_lower or "urgent" in texte_lower:
-        analyse = TicketAnalysis(
-            categorie="Réseau et connectivité",
-            priorite="Haute",
-            equipe="infrastructure",
-            confiance=0.92,
-            informations_manquantes=[],
-            action="escalade",
-            sources=rag_resultat["sources_trouvees"] if rag_resultat["sources_trouvees"] else ["KB-NET-04"],
-            validation_humaine_requise=True,
-            resume_probleme="Incident majeur affectant la connectivité réseau et l'accès aux serveurs.",
-            etapes_resolution=[
-                "Vérifier l'état global du service réseau via l'outil de diagnostic.",
-                "Isoler l'équipement défectueux.",
-                "Transmettre le dossier à l'équipe infrastructure N2."
-            ]
-        )
-    elif len(ticket_text.strip()) < 15 or "marche pas" in texte_lower:
+    # 4. Génération Dynamique du Diagnostic
+    if len(ticket_text.strip()) < 15 or ("marche pas" in texte_lower and len(ticket_text) < 30):
+        # Scénario 3 : Incomplet
         analyse = TicketAnalysis(
             categorie="Autre ou indéterminé",
             priorite="Basse",
-            equipe="support",
-            confiance=0.50,
-            informations_manquantes=[
-                "Quel est le nom précis de l'équipement ou de l'application concernée ?",
-                "Quels sont les symptômes exacts observés ?",
-                "Avez-vous déjà tenté un redémarrage ?"
-            ],
+            equipe="support_n1",
+            confiance=0.45,
+            informations_manquantes=["L'équipement concerné (PC, imprimante ?)", "Le message d'erreur exact", "La localisation"],
             action="demande_information",
             sources=[],
             validation_humaine_requise=False,
-            resume_probleme="Description de ticket trop vague ou incomplète pour établir un diagnostic immédiat.",
+            resume_probleme="Ticket trop vague. Analyse sémantique impossible.",
+            etapes_resolution=["Suspendre le ticket.", "Solliciter l'utilisateur pour des précisions via le chatbot."]
+        )
+    elif doc:
+        # Scénarios 1, 2 et 5 : Résolution intelligente basée sur le RAG et les Entités
+        priorite = "Haute" if entites["urgence_detectee"] or doc["categorie"] == "Réseau et connectivité" else "Moyenne"
+        action = "escalade" if priorite == "Haute" else "resolution"
+        
+        # Création d'un résumé ultra-personnalisé !
+        resume_dyn = f"Problème identifié : {doc['categorie']}. "
+        if entites["localisation"] != "Non spécifié":
+            resume_dyn += f"Localisation : {entites['localisation']}. "
+        if entites["entite_cible"] != "Inconnue":
+            resume_dyn += f"Cible impactée : {entites['entite_cible']}. "
+            
+        analyse = TicketAnalysis(
+            categorie=doc["categorie"],
+            priorite=priorite,
+            equipe=doc["equipe_defaut"],
+            confiance=0.92,
+            informations_manquantes=[],
+            action=action,
+            sources=[doc["id"]],
+            validation_humaine_requise=(doc["categorie"] in ["Cybersécurité", "Logiciels et Droits d'accès"]),
+            resume_probleme=resume_dyn,
             etapes_resolution=[
-                "Interrompre le traitement automatique.",
-                "Soumettre les questions ciblées à l'utilisateur pour obtenir plus de détails."
+                f"Diagnostic initial via la procédure {doc['id']}.",
+                f"Application de l'action : {doc['contenu']}",
+                f"Validation de l'état du composant ({entites['entite_cible']})."
             ]
         )
     else:
+        # Fallback si RAG ne trouve rien
         analyse = TicketAnalysis(
-            categorie="Logiciels et applications",
-            priorite="Moyenne",
-            equipe="support",
-            confiance=0.85,
+            categorie="Autre ou indéterminé",
+            priorite="Basse",
+            equipe="support_n1",
+            confiance=0.60,
             informations_manquantes=[],
             action="resolution",
-            sources=rag_resultat["sources_trouvees"],
+            sources=[],
             validation_humaine_requise=False,
-            resume_probleme=ticket_text,
-            etapes_resolution=[
-                "Analyser le symptôme décrit.",
-                "Appliquer la procédure standard associée.",
-                "Valider la résolution avec l'utilisateur."
-            ]
+            resume_probleme=f"Demande atypique : '{ticket_text[:40]}...'",
+            etapes_resolution=["Transmission pour analyse manuelle au support N1."]
         )
 
-    # 4. Appel conditionnel des outils
-    traces_outils = []
-    if analyse.action == "escalade":
-        traces_outils.append(executer_outil("escalader_vers_technicien", {"equipe": analyse.equipe}))
-    elif analyse.action == "resolution":
-        traces_outils.append(executer_outil("creer_ticket", {"equipement": "poste_utilisateur"}))
-    
-    fin_chrono = datetime.datetime.now()
-    latence = (fin_chrono - debut_chrono).total_seconds()
-    
+    # 5. Outils
+    traces = [executer_outil("escalader_vers_technicien" if analyse.action == "escalade" else "creer_ticket", {"equipe_ou_cible": analyse.equipe})]
+
     return {
         "resultat": analyse,
-        "traces_outils": traces_outils,
-        "sources_rag": rag_resultat["sources_trouvees"],
-        "latence_sec": latence
+        "traces_outils": traces,
+        "sources_rag": rag_result["sources_trouvees"],
+        "latence_sec": (datetime.datetime.now() - debut_chrono).total_seconds()
     }
